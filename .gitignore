@@ -34,3 +34,4 @@ human_scoring/deploy/*.tar.gz
 
 # data pulled from the VPS: users' private questions and ratings, never committed
 runs_vps/
+.venv-*/

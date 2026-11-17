@@ -71,6 +71,22 @@ STORAGE = "files"   # serve --storage: "files" (the layout evals read) or "db" (
 SERMON_TIMEOUT = 600
 WS_TIMEOUT = {"sermon_start": 360, "sermon_turn": 300, "sermon_draft": 420}   # 講章工作區各步驟的等候上限（秒）
 WS_TURN_LIMIT = 20       # 每位牧者每天在講章工作區最多問幾次（開講章另計，每天 --sermon-daily-limit 篇）
+
+
+def sermon_engine():
+    """The sermon pipeline: THEOCLAW_SERMON_ENGINE=langgraph uses the LangGraph experiment
+    (experiments/langgraph_sermon, test server only); anything else, or langgraph not installed,
+    the plain-Python pipeline (theoclaw.agent.sermon / workspace). Same functions, same records."""
+    from types import SimpleNamespace
+    if os.environ.get("THEOCLAW_SERMON_ENGINE", "").strip().lower() == "langgraph":
+        try:
+            from experiments.langgraph_sermon import engine as lg
+            return SimpleNamespace(name="langgraph", prepare=lg.prepare, start=lg.start, turn=lg.turn, assemble=lg.assemble)
+        except ImportError as e:
+            sys.stderr.write(f"THEOCLAW_SERMON_ENGINE=langgraph but {e}; using the plain engine\n")
+    from theoclaw.agent import sermon, workspace
+    return SimpleNamespace(name="plain", prepare=sermon.prepare, start=workspace.start, turn=workspace.turn,
+                           assemble=workspace.assemble)
 PROJECT_ID = re.compile(r"^[0-9a-f]{12}$")                     # 講道預備要跑研究、寫作、查核，約 3 分鐘
 METHODIST_KB = "methodist.en.deepseek-flash"   # 循道衛理知識庫（knowledge/ 底下）：講道集、日記、聖詩、規章、課程；
                                                 # 平信徒與牧者共用。聖經辭典與原文工具只給牧者。
@@ -1054,9 +1070,8 @@ class Store:
         return {"job": job}
 
     def _run_sermon(self, f: dict, denomination: str | None = None) -> dict:
-        from theoclaw.agent.sermon import prepare
         d = denoms.get(denomination)
-        return prepare(f["passage"], theme=f["theme"], audience=f["audience"], length=f["length"], notes=f["notes"],
+        return sermon_engine().prepare(f["passage"], theme=f["theme"], audience=f["audience"], length=f["length"], notes=f["notes"],
                        model=self.chat["model"], kb=self.kb_for(d), denomination=d.key)
 
     # ------------------------------------------------------------ sermon workspace (pastors)
@@ -1135,14 +1150,16 @@ class Store:
 
         def work():
             try:
-                from theoclaw.agent import workspace
                 d = denoms.get(body.get("denomination"))
-                p = (runner or workspace.start)(f, owner=r["name"], model=self.chat["model"], kb=self.kb_for(d),
+                engine = sermon_engine()
+                p = (runner or engine.start)(f, owner=r["name"], model=self.chat["model"], kb=self.kb_for(d),
                                                 denomination=d.key)
                 with self.lock:
                     self._save_project(p)
                     self._log_cost(r["name"], "sermon_start", p.get("research_cost_usd") or 0.0, p["id"])
                     self.jobs[job].update(status="done", project=p["id"])
+                sys.stderr.write(f"sermon start done {job} {p['id']} engine={p.get('engine') or engine.name} "
+                                 f"cost={p.get('research_cost_usd')}\n")
             except Exception as e:
                 with self.lock:
                     self.jobs[job].update(status="error", error="研究時出錯，請稍後再試")
@@ -1178,14 +1195,14 @@ class Store:
             job = self._new_job(r, kind, pid)
 
         def run(_question):
-            from theoclaw.agent import workspace
+            engine = sermon_engine()
             with self.lock:
                 project = self._project(r, pid)
             if kind == "sermon_turn":
-                rec = (runner or workspace.turn)(project, message, model=self.chat["model"])
+                rec = (runner or engine.turn)(project, message, model=self.chat["model"])
                 rec["ask"] = message
             else:
-                rec = (runner or workspace.assemble)(project, model=self.chat["model"])
+                rec = (runner or engine.assemble)(project, model=self.chat["model"])
                 rec["ask"] = "組成完整講稿"
             # the language the reply was given in (it follows the pastor's request, not the page)
             from theoclaw.agent.quotes import answer_language
@@ -1389,7 +1406,9 @@ class Store:
         try:
             rec = (runner or self._run_agent)(question)
             sys.stderr.write(f"chat done {job} {rec.get('outcome')} {time.time() - t0:.0f}s "
-                             f"cost={rec.get('cost_usd')} error={rec.get('error')}\n")
+                             f"cost={rec.get('cost_usd')} error={rec.get('error')}"
+                             + (f" kind={rec.get('kind')} engine={rec.get('engine') or 'plain'} retries={rec.get('retries', 0)}"
+                                if str(rec.get("kind", "")).startswith("sermon") else "") + "\n")
             stamp = time.strftime("%Y%m%d-%H%M%S")
             rec = {"task_id": f"chat-{stamp}-{job}", "run_index": 0, "asked_by": name, "asked_at": stamp,
                    "denomination": denomination, "kind": rec.get("kind", "question"), **rec}

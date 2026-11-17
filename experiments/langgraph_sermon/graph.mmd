@@ -1,0 +1,38 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	prep(prep)
+	scripture_research(scripture_research)
+	wesley_research(wesley_research)
+	join_briefs(join_briefs)
+	sermon_assistant(sermon_assistant)
+	outline_review(outline_review)
+	compose(compose)
+	verifier(verifier)
+	plan_retry(plan_retry)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> prep;
+	compose --> verifier;
+	join_briefs -.-> __end__;
+	join_briefs -.-> sermon_assistant;
+	outline_review --> compose;
+	plan_retry -.-> compose;
+	plan_retry -.-> scripture_research;
+	plan_retry -.-> wesley_research;
+	prep -.-> compose;
+	prep -.-> scripture_research;
+	prep -.-> sermon_assistant;
+	prep -.-> wesley_research;
+	scripture_research --> join_briefs;
+	sermon_assistant -.-> outline_review;
+	sermon_assistant -.-> verifier;
+	verifier -.-> __end__;
+	verifier -.-> plan_retry;
+	wesley_research --> join_briefs;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
