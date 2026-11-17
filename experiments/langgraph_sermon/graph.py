@@ -3,12 +3,20 @@
 Same roles, prompts and tools as theoclaw.agent.sermon / theoclaw.agent.workspace; only the
 orchestration is new:
 
-    START -> prep -+-> scripture_research -+-> join_briefs -> sermon_assistant -> outline_review -> compose -> verifier
-                   +-> wesley_research ----+        |               (turn: -> verifier)               ^          |
+    START -> prep -+-> scripture_research ---------+-> join_briefs -> sermon_assistant -> outline_review -> compose -> verifier
+                   +-> tradition_research x N (Send)+        |               (turn: -> verifier)               ^          |
                    |                                +-> END (mode "research")                          |          v
                    +-> sermon_assistant (mode "turn")                                     plan_retry <-+-- issues and retries < max
                    +-> compose (mode "assemble")                                          (full: back to research,
                                                                                             assemble: back to compose)
+
+Traditions: one tradition_research node per tradition the pastor chose (state["traditions"],
+at most MAX_TRADITIONS), started with the Send API, each with its own knowledge base and its own
+letter for brief points (B, C, D); all run in parallel with the scripture research and are joined
+before the outline. With more than one, the assistant and the composer are told to keep the
+traditions apart (TRADITIONS_NOTE). Bible versions: state["bibles"] (the pastor's choice, in order)
+gives the version each language's verses are filled from and the comparison versions the program
+sets after them (theoclaw.agent.quotes.comparison_versions keeps the language rule).
 
 Modes (state["mode"]):
 - "full":     one whole sermon (like sermon.prepare): research in parallel, an outline by the
@@ -32,7 +40,7 @@ import time
 from typing import Annotated, Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import interrupt
+from langgraph.types import Send, interrupt
 
 from theoclaw.agent import sermon as S
 from theoclaw.agent import workspace as W
@@ -40,14 +48,24 @@ from theoclaw.agent.loop import run_agent
 from theoclaw.agent.tools import build_tool_set
 
 MAX_RETRIES = 2
+MAX_TRADITIONS = 3
+LETTERS = "BCD"
+TRADITIONS_NOTE = """
+
+【多個傳統】研究摘要包含幾個教會傳統的摘要：{legend}。牧者自己的傳統是{primary}。
+講到各傳統的看法時，分開寫並標明是哪一個傳統（例如「{example}認為……[{letter}1]」），引用該傳統摘要的編號；
+不要把不同傳統的看法混成一個立場，不要說某個傳統主張摘要中沒有寫的事，也不要評斷哪個傳統對。"""
 OUTLINE_ASK = "請先擬定講題和大綱（三到四點），每點用一兩句說明並標上依據的摘要要點；不要寫講章正文。"
 
 
 class SermonState(TypedDict, total=False):
     mode: str                    # full | research | turn | assemble
     fields: dict                 # passage, theme, audience, length, notes, lang
-    denomination: str | None
+    denomination: str | None    # the pastor's own tradition (the first chosen)
     kb: str | None
+    traditions: list[str]        # chosen traditions (keys), the first is the pastor's own
+    kbs: dict                    # tradition key -> knowledge base on this server (or None)
+    bibles: list[str]            # chosen Bible versions (corpus keys), in order
     hitl: bool                   # pause after the outline for the pastor (mode full)
     max_retries: int
     request: str
@@ -56,7 +74,8 @@ class SermonState(TypedDict, total=False):
     brief_b: str
     briefs: str
     research_scripture: dict
-    research_tradition: dict
+    research_tradition: dict     # the first tradition's run (the old record field)
+    tradition_runs: Annotated[dict, _merge]   # key -> {"letter", "brief", "run"}; a retry overwrites
     project: dict                # the workspace project (turn, assemble)
     message: str                 # the pastor's request (turn)
     outline: str
@@ -70,6 +89,10 @@ class SermonState(TypedDict, total=False):
     # one entry per node run; parallel nodes append in the same step (reducer: list concatenation)
     trace: Annotated[list[dict], operator.add]
     checks: Annotated[list[dict], operator.add]
+
+
+def _merge(a: dict | None, b: dict | None) -> dict:
+    return {**(a or {}), **(b or {})}
 
 
 def _rt(config) -> tuple[Any, Any]:
@@ -111,10 +134,51 @@ def _issues_note(state) -> str:
             + "\n".join(f"- {i}" for i in state["issues"]))
 
 
+def traditions_of(state) -> list[str]:
+    from theoclaw.common.denominations import get
+    out = []
+    for t in state.get("traditions") or [state.get("denomination")]:
+        k = get(t).key
+        if k not in out:
+            out.append(k)
+    return out[:MAX_TRADITIONS]
+
+
+def tradition_legend(traditions: list[str]) -> str:
+    from theoclaw.common.denominations import get
+    return "、".join(f"{LETTERS[i]}＝{get(k).name}" for i, k in enumerate(traditions))
+
+
+def traditions_note(traditions: list[str]) -> str:
+    from theoclaw.common.denominations import get
+    if len(traditions) < 2:
+        return ""
+    return TRADITIONS_NOTE.format(legend=tradition_legend(traditions), primary=get(traditions[0]).name,
+                                  example=get(traditions[1]).name, letter=LETTERS[1])
+
+
+def bible_args(bibles: list[str] | None) -> tuple[dict | None, list[str] | None]:
+    """run_agent's bible (each language's first chosen version) and compare (all chosen)."""
+    from theoclaw.common.corpus import VERSION_LANG
+    if not bibles:
+        return None, None
+    first: dict = {}
+    for v in bibles:
+        if v in VERSION_LANG:
+            first.setdefault(VERSION_LANG[v], v)
+    return first or None, [v for v in bibles if v in VERSION_LANG]
+
+
+def _versions_line(state) -> str:
+    from theoclaw.common.corpus import VERSIONS
+    names = [VERSIONS[v] for v in state.get("bibles") or [] if v in VERSIONS]
+    return f"\n牧者選用的聖經譯本：{'、'.join(names)}（查經文時可用這些版本）" if names else ""
+
+
 def scripture_research(state: SermonState, config) -> dict:
     rl, client = _rt(config)
     t0 = time.perf_counter()
-    prompt = state["request"] + ("\n\n【原文逐詞表】（程式從帶 Strong's 編號的和合本與 STEPBible 辭典整理）\n" + state["word_study"]
+    prompt = state["request"] + _versions_line(state) + ("\n\n【原文逐詞表】（程式從帶 Strong's 編號的和合本與 STEPBible 辭典整理）\n" + state["word_study"]
                                  if state.get("word_study") else "") + _issues_note(state)
     from theoclaw.agent import reference
     groups = "scripture,reference" if reference.available() else "scripture"
@@ -123,31 +187,45 @@ def scripture_research(state: SermonState, config) -> dict:
             "trace": [_entry("scripture_research", t0, run.get("cost_usd"), retry=state.get("retries", 0))]}
 
 
-def wesley_research(state: SermonState, config) -> dict:
+def tradition_research(state: dict, config) -> dict:
+    """One tradition's research agent (started by Send with "tradition" and "letter")."""
     rl, client = _rt(config)
     t0 = time.perf_counter()
     from theoclaw.common.denominations import get
-    denom, kb = state.get("denomination"), state.get("kb")
-    groups = ("scripture,wesley" if get(denom).wesley else "scripture") + (",kb,rag" if kb else "")
-    run = S._agent(client, rl.model, S.texts(denom)["research"] + _lang_extra(state), state["request"] + _issues_note(state),
-                   groups, kb, rl.max_tokens, rl.effort, denom)
-    return {"research_tradition": run, "brief_b": run.get("final_text") or "（傳統研究沒有結果）",
-            "trace": [_entry("wesley_research", t0, run.get("cost_usd"), retry=state.get("retries", 0))]}
+    key, letter = state["tradition"], state["letter"]
+    kb = (state.get("kbs") or {}).get(key, state.get("kb") if key == get(state.get("denomination")).key else None)
+    groups = ("scripture,wesley" if get(key).wesley else "scripture") + (",kb,rag" if kb else "")
+    tx = S.texts(key)
+    lang = (state.get("fields") or {}).get("lang") or "zh"
+    extra = tx["en"] if lang == "en" else (tx["de"] if lang == "de" else "")
+    system = (tx["research"] + extra).replace("[B", f"[{letter}")
+    run = S._agent(client, rl.model, system, state["request"] + _issues_note(state), groups, kb, rl.max_tokens, rl.effort, key)
+    brief = run.get("final_text") or "（傳統研究沒有結果）"
+    return {"tradition_runs": {key: {"letter": letter, "brief": brief, "run": run}},
+            "trace": [_entry("tradition_research", t0, run.get("cost_usd"), retry=state.get("retries", 0), tradition=key)]}
 
 
 def join_briefs(state: SermonState, config) -> dict:
-    return {"briefs": state["brief_a"] + "\n\n" + state["brief_b"]}
+    trs = traditions_of(state)
+    runs = state.get("tradition_runs") or {}
+    parts = [state["brief_a"]] + [runs[k]["brief"] for k in trs if k in runs]
+    first = runs.get(trs[0], {}) if trs else {}
+    return {"briefs": "\n\n".join(parts), "brief_b": first.get("brief", ""), "research_tradition": first.get("run") or {}}
 
 
 def _assistant_run(project: dict, message: str, rl, client) -> dict:
-    """workspace.turn's agent call, unchanged (its check is the verifier node)."""
+    """workspace.turn's agent call (its check is the verifier node), plus the traditions note and
+    the pastor's Bible versions."""
     from theoclaw.agent.prompt import system_prompt
     denom = project.get("denomination")
     ts = build_tool_set(W._tool_groups(project.get("kb"), denom), kb=project.get("kb"), denomination=denom)
     tool_notes = ts.system[len(system_prompt(ts.groups, denom)):]
     prompt = W.state_text(project) + "\n\n【牧者這一次的要求】\n" + message
+    bible, compare = bible_args(project.get("bibles"))
+    note = traditions_note(project.get("traditions") or [])
     run = run_agent(client, prompt, model=rl.model, handlers=ts.handlers, tools=ts.defs,
-                    system=W.assistant_text(denom) + tool_notes, effort=rl.effort, max_tokens=rl.max_tokens).to_dict()
+                    system=W.assistant_text(denom) + note + tool_notes, effort=rl.effort, max_tokens=rl.max_tokens,
+                    bible=bible, compare=compare).to_dict()
     run["cost_usd"] = S._usage_cost(run, rl.model)
     return run
 
@@ -160,7 +238,8 @@ def sermon_assistant(state: SermonState, config) -> dict:
         return {"reply": run, "trace": [_entry("sermon_assistant", t0, run["cost_usd"])]}
     # mode full: the outline, from a project made of this sermon's request and briefs
     project = {"request": state["request"], "briefs": state["briefs"], "board": [], "turns": [],
-               "kb": state.get("kb"), "denomination": state.get("denomination")}
+               "kb": state.get("kb"), "denomination": state.get("denomination"),
+               "traditions": traditions_of(state), "bibles": state.get("bibles") or []}
     run = _assistant_run(project, OUTLINE_ASK, rl, client)
     return {"outline": run.get("final_text") or "", "outline_run": run,
             "trace": [_entry("sermon_assistant", t0, run["cost_usd"], retry=state.get("retries", 0))]}
@@ -188,21 +267,24 @@ def compose(state: SermonState, config) -> dict:
         pieces = "\n\n".join(f"（{i}）{p.get('label') or '段落'}\n{p['text']}" for i, p in enumerate(board, 1))
         prompt = (f"【牧者的要求】\n{project['request']}\n\n【研究摘要】\n{project['briefs']}\n\n"
                   f"【牧者選定的段落】\n{pieces}\n\n{W.ASSEMBLE}")
-        system, script = S.texts(project.get("denomination"))["writer"], None
+        system, script = S.texts(project.get("denomination"))["writer"] + traditions_note(project.get("traditions") or []), None
+        bibles = project.get("bibles")
     else:
         pieces = ""
         prompt = f"【牧者的要求】\n{state['request']}\n\n【研究摘要】\n{state['briefs']}"
         if state.get("outline"):
             prompt += f"\n\n【講章助手擬定的大綱】\n{state['outline']}"
-        system = S.texts(state.get("denomination"))["writer"]
+        system = S.texts(state.get("denomination"))["writer"] + traditions_note(traditions_of(state))
+        bibles = state.get("bibles")
         from theoclaw.common import zh
         script = zh.script_of(state["request"]) if zh.available() else None
     prev = state.get("draft")
     if state.get("issues") and prev:  # the old pipeline's revision prompt
         prompt = (f"{prompt}\n\n【你上一版的草稿】\n{prev.get('model_text') or prev.get('final_text')}\n\n"
                   "【查核發現的問題，請逐一修正後重寫全文】\n" + "\n".join(f"- {i}" for i in state["issues"]))
+    bible, compare = bible_args(bibles)
     run = run_agent(client, prompt, model=rl.model, handlers=_writer_handlers(), tools=[], system=system,
-                    effort=rl.effort, max_tokens=rl.max_tokens, script=script).to_dict()
+                    effort=rl.effort, max_tokens=rl.max_tokens, script=script, bible=bible, compare=compare).to_dict()
     run["cost_usd"] = S._usage_cost(run, rl.model)
     return {"draft": run, "pieces": pieces, "trace": [_entry("compose", t0, run["cost_usd"], retry=state.get("retries", 0))]}
 
@@ -239,11 +321,19 @@ def plan_retry(state: SermonState, config) -> dict:
 
 # ------------------------------------------------------------------ routing
 
-RESEARCH = ["scripture_research", "wesley_research"]
+RESEARCH = ["scripture_research", "tradition_research"]
 
 
-def route_start(state: SermonState) -> list[str] | str:
-    return {"turn": "sermon_assistant", "assemble": "compose"}.get(state["mode"], RESEARCH)
+def research_sends(state: SermonState) -> list:
+    """The scripture researcher plus one tradition researcher per chosen tradition (Send API)."""
+    sends: list = ["scripture_research"]
+    for i, key in enumerate(traditions_of(state)):
+        sends.append(Send("tradition_research", {**state, "tradition": key, "letter": LETTERS[i]}))
+    return sends
+
+
+def route_start(state: SermonState) -> list | str:
+    return {"turn": "sermon_assistant", "assemble": "compose"}.get(state["mode"]) or research_sends(state)
 
 
 def route_after_research(state: SermonState) -> str:
@@ -261,13 +351,13 @@ def route_after_verify(state: SermonState) -> str:
     return END
 
 
-def route_retry(state: SermonState) -> list[str] | str:
-    return "compose" if state["mode"] == "assemble" else RESEARCH
+def route_retry(state: SermonState) -> list | str:
+    return "compose" if state["mode"] == "assemble" else research_sends(state)
 
 
 def build(checkpointer=None):
     g = StateGraph(SermonState)
-    for name, fn in [("prep", prep), ("scripture_research", scripture_research), ("wesley_research", wesley_research),
+    for name, fn in [("prep", prep), ("scripture_research", scripture_research), ("tradition_research", tradition_research),
                      ("join_briefs", join_briefs), ("sermon_assistant", sermon_assistant),
                      ("outline_review", outline_review), ("compose", compose), ("verifier", verifier),
                      ("plan_retry", plan_retry)]:

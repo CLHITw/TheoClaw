@@ -138,6 +138,7 @@ def run_agent(
     fill_quotes: bool = True,
     script: str | None = None,  # "hant" (繁體) or "hans" (簡體); None: follow the question
     bible: str | dict | None = None,  # the reader's Bible version, or versions by answer language; None: the defaults
+    compare: list[str] | None = None,  # the pastor's chosen versions, also filled after each verse (quotes.comparison_versions)
 ) -> AgentRun:
     run = AgentRun(model=model, prompt=prompt)
     run.script = script or (zh.script_of(prompt) if zh.available() else "hant")
@@ -201,7 +202,7 @@ def run_agent(
             run.final_text = html_to_markdown(run.final_text)  # the page shows Markdown, not HTML
             lang = answer_language(run.final_text)
             if fill_quotes:
-                run.final_text, fills = fill_placeholders(run.final_text, handlers, bible)
+                run.final_text, fills = fill_placeholders(run.final_text, handlers, bible, compare)
                 step.tool_calls.extend(fills)
                 run.final_text, _ = scrub_internal(run.final_text, lang)
                 run.final_text, run.citations_dropped = check_citations(run.final_text, prompt, run.steps)

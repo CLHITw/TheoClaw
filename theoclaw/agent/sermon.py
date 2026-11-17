@@ -117,7 +117,7 @@ def texts(denomination=None) -> dict:
     }
 
 
-_POINT = re.compile(r"\[([AB]\d{1,2})\]")
+_POINT = re.compile(r"\[([A-E]\d{1,2})\]")   # A scripture, B and on: one letter per chosen tradition
 
 
 def _usage_cost(run_dict: dict, model: str) -> float:

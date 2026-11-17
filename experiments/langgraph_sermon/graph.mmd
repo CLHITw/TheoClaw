@@ -7,7 +7,7 @@ graph TD;
 	__start__([<p>__start__</p>]):::first
 	prep(prep)
 	scripture_research(scripture_research)
-	wesley_research(wesley_research)
+	tradition_research(tradition_research)
 	join_briefs(join_briefs)
 	sermon_assistant(sermon_assistant)
 	outline_review(outline_review)
@@ -22,17 +22,17 @@ graph TD;
 	outline_review --> compose;
 	plan_retry -.-> compose;
 	plan_retry -.-> scripture_research;
-	plan_retry -.-> wesley_research;
+	plan_retry -.-> tradition_research;
 	prep -.-> compose;
 	prep -.-> scripture_research;
 	prep -.-> sermon_assistant;
-	prep -.-> wesley_research;
+	prep -.-> tradition_research;
 	scripture_research --> join_briefs;
 	sermon_assistant -.-> outline_review;
 	sermon_assistant -.-> verifier;
+	tradition_research --> join_briefs;
 	verifier -.-> __end__;
 	verifier -.-> plan_retry;
-	wesley_research --> join_briefs;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc

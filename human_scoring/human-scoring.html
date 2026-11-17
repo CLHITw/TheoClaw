@@ -768,6 +768,9 @@
   }
 
   ::placeholder { color: var(--text-light); opacity: 0.9; }
+.ws-picks { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 4px; }
+.ws-picks label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.ws-picks .ord { font-size: 11px; opacity: .7; min-width: 1em; }
 </style>
 </head>
 <body>
@@ -914,7 +917,7 @@
     </div>
     <div class="actions" style="justify-content:flex-start;gap:10px;flex-wrap:wrap">
       <button class="btn" onclick="enterAs('lay')">我是信徒</button>
-      <button class="btn btn-secondary" onclick="showPastorCode()">我是牧者</button>
+      <button class="btn btn-secondary" onclick="showPastorCode()">我是牧者／神學生</button>
     </div>
     <div id="pastorCodeBox" class="hidden" style="margin-top:12px">
       <div class="help">請輸入團契碼（向負責人索取）</div>
@@ -999,7 +1002,7 @@ Ask in your own words, in English or Chinese: everyday struggles, questions abou
     <div id="wsList">
       <div class="card">
         <div class="card-title">開一篇新講章</div>
-        <div class="help">填好經文後，助手會先研究經文、原文和衛斯理／循道傳統（約 1 分鐘），之後您就可以一步一步問：
+        <div class="help">填好經文後，助手會先研究經文、原文和您所選的教會傳統（約 1 分鐘），之後您就可以一步一步問：
 某個字的意思、寫引言、給一個例子、把某段改短……滿意的回答按「加入講稿」，最後按「組成完整講稿」。</div>
         <div class="help" style="margin-top:8px">經文（必填）</div>
         <input class="ask-input" id="sPassage" maxlength="60" style="min-height:auto;height:40px" placeholder="例如：路加福音 15:11-32">
@@ -1009,6 +1012,12 @@ Ask in your own words, in English or Chinese: everyday struggles, questions abou
         <input class="ask-input" id="sAudience" maxlength="300" style="min-height:auto;height:40px" placeholder="例如：主日崇拜；青年團契">
         <div class="help" style="margin-top:8px">長度（選填）</div>
         <input class="ask-input" id="sLength" maxlength="300" style="min-height:auto;height:40px" placeholder="例如：約 20 分鐘">
+        <div class="help" style="margin-top:8px">聖經譯本（可多選；第一個勾的是主要經文，其他的由程式附在後面對照）</div>
+        <div id="sBibles" class="ws-picks"></div>
+        <div id="sTradBox">
+          <div class="help" style="margin-top:8px">教會傳統（可多選，最多 3 個；第一個勾的是您自己的傳統，其他的用來對照）</div>
+          <div id="sTraditions" class="ws-picks"></div>
+        </div>
         <div class="actions"><button class="btn" id="wsStartBtn" onclick="wsStart()">開始研究</button></div>
         <div class="help" id="wsStartInfo" style="margin-top:8px"></div>
       </div>
@@ -1021,6 +1030,7 @@ Ask in your own words, in English or Chinese: everyday struggles, questions abou
     <div id="wsProject" class="hidden">
       <div class="nav"><button class="btn btn-secondary btn-sm" onclick="wsBack()">← 我的講章</button>
         <span class="help" id="wsTitle"></span></div>
+        <div class="help notr" id="wsChoices"></div>
       <div class="card"><div class="card-title">研究摘要</div>
         <details><summary class="help">點開查看（助手回答時會用到，[A1]、[B2] 即這些要點）</summary>
         <div class="card-content" id="wsBriefs"></div></details></div>
@@ -2738,6 +2748,7 @@ function refreshSermon() {
     if (r.error) { showToast(r.error); return; }
     document.getElementById('wsStartInfo').textContent = T('今天還可以開 ' + r.starts_left + ' 篇新講章。');
     document.getElementById('wsStartBtn').disabled = r.starts_left <= 0;
+    wsPickers();
     wsProjectsCache = r.projects;
     wsSidebar();
     const ul = document.getElementById('wsProjects');
@@ -2751,17 +2762,51 @@ function refreshSermon() {
   });
 }
 
+const WS_BIBLES = [['cuv', '和合本'], ['web', 'WEB'], ['bsb', 'BSB'], ['kjv', 'KJV'], ['asv', 'ASV'],
+                   ['lut', 'Luther 1912'], ['elb', 'Elberfelder 1905']];
+const WS_MAX_TRADITIONS = 3;
+let wsPickBibles = [], wsPickTraditions = [];
+function wsTraditionChoices() { return traditions.filter(t => t !== '默認 Default'); }
+function wsPickers() {
+  const lang = answerLang(), trs = wsTraditionChoices();
+  wsPickBibles = wsPickBibles.filter(v => WS_BIBLES.some(b => b[0] === v));
+  if (!wsPickBibles.length) wsPickBibles = [{zh: 'cuv', en: 'web', de: 'lut'}[lang]];
+  wsPickTraditions = wsPickTraditions.filter(t => trs.includes(t));
+  if (!wsPickTraditions.length) wsPickTraditions = [trs.includes(denom) ? denom : (trs[0] || '循道衛理 Methodist')];
+  const box = (kind, value, name, list) => {
+    const i = list.indexOf(value);
+    return '<label><input type="checkbox" ' + (i >= 0 ? 'checked ' : '') + 'onchange="wsTick(\'' + kind + '\', \'' + value +
+      '\', this.checked)"><span class="notr">' + name + '</span><span class="ord">' + (i >= 0 && list.length > 1 ? i + 1 : '') + '</span></label>';
+  };
+  document.getElementById('sBibles').innerHTML = WS_BIBLES.map(b => box('b', b[0], b[1], wsPickBibles)).join('');
+  document.getElementById('sTraditions').innerHTML = trs.map(t => box('t', t, denomName(t), wsPickTraditions)).join('');
+  document.getElementById('sTradBox').classList.toggle('hidden', trs.length < 2);
+}
+function wsTick(kind, value, on) {
+  const list = kind === 'b' ? wsPickBibles : wsPickTraditions;
+  const i = list.indexOf(value);
+  if (on && i < 0) {
+    if (kind === 't' && list.length >= WS_MAX_TRADITIONS) showToast(T('最多選 3 個傳統'));
+    else list.push(value);
+  } else if (!on && i >= 0) {
+    if (list.length > 1) list.splice(i, 1);
+    else showToast(T('至少要選一個'));
+  }
+  wsPickers();
+}
+
 function wsStart() {
   const v = id => document.getElementById(id).value.trim();
   if (v('sPassage').length < 2) { showToast(T('請填寫經文')); return; }
   const btn = document.getElementById('wsStartBtn'), info = document.getElementById('wsStartInfo');
   btn.disabled = true;
   api('/api/sermon/start', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({passage: v('sPassage'), theme: v('sTheme'), audience: v('sAudience'), length: v('sLength'), lang: answerLang()})})
+    body: JSON.stringify({passage: v('sPassage'), theme: v('sTheme'), audience: v('sAudience'), length: v('sLength'), lang: answerLang(),
+                          bibles: wsPickBibles, traditions: wsPickTraditions, denomination: wsPickTraditions[0]})})
     .then(r => {
       if (r.error) { showToast(r.error); btn.disabled = false; return; }
       pollJob(r.job,
-        t => { info.textContent = T('正在研究經文、原文和衛斯理傳統……' + (t >= 0 ? '（已 ' + t + ' 秒，約需 1 分鐘）' : '（連線不穩，重試中）')); },
+        t => { info.textContent = T('正在研究經文、原文和所選的教會傳統……' + (t >= 0 ? '（已 ' + t + ' 秒，約需 1 分鐘）' : '（連線不穩，重試中）')); },
         j => { btn.disabled = false; info.textContent = ''; wsOpen(j.project); },
         msg => { btn.disabled = false; info.textContent = msg; });
     }).catch(() => { btn.disabled = false; showToast(T('送出失敗，請檢查網路')); });
@@ -2792,6 +2837,10 @@ function wsOpen(pid) {
     document.getElementById('wsList').classList.add('hidden');
     document.getElementById('wsProject').classList.remove('hidden');
     document.getElementById('wsTitle').textContent = p.passage + (p.theme ? '｜' + p.theme : '') + (p.audience ? '｜' + p.audience : '');
+    const vn = (p.bibles || []).map(v => (WS_BIBLES.find(b => b[0] === v) || [v, v])[1]);
+    const tn = (p.traditions || []).map(k => { const t = traditions.find(x => DENOM_KEYS[x] === k); return t ? denomName(t) : k; });
+    document.getElementById('wsChoices').textContent = (vn.length ? T('聖經譯本') + '：' + vn.join('、') + '　' : '') +
+      (tn.length ? T('教會傳統') + '：' + tn.join('、') : '');
     setRich(document.getElementById('wsBriefs'), p.briefs, p.lang);
     document.getElementById('wsWordCard').classList.toggle('hidden', !p.word_study);
     document.getElementById('wsWords').textContent = p.word_study || '';
@@ -3366,6 +3415,10 @@ function toHans(t) { let o = ''; for (const c of t) o += zhMap[c] || c; return o
 // Exact strings first, then patterns for the ones built with numbers; a "中文 · English" label
 // shows its English half.
 const EN = {
+  '我是牧者／神學生': 'I am a pastor / theology student', '聖經譯本': 'Bible versions', '教會傳統': 'Church traditions',
+  '聖經譯本（可多選；第一個勾的是主要經文，其他的由程式附在後面對照）': 'Bible versions (tick one or more; the first is the main text, the others are added after it for comparison)',
+  '教會傳統（可多選，最多 3 個；第一個勾的是您自己的傳統，其他的用來對照）': 'Church traditions (up to 3; the first you tick is your own, the others are for comparison)',
+  '最多選 3 個傳統': 'At most 3 traditions', '至少要選一個': 'Please keep at least one',
   '評分指定題目': 'Score assigned answers', '對話並評分': 'Chat & score', '講道預備': 'Sermon preparation',
   '說明': 'About', '過去的對話': 'Past conversations', '我的對話': 'My conversations', '我的講章': 'My sermons',
   '＋ 新對話': '＋ New conversation', '＋ 新講章': '＋ New sermon', '還沒有': 'Nothing yet', '還沒有對話': 'No conversations yet',
@@ -3391,8 +3444,8 @@ const EN = {
   '今天的提問次數已經用完。': "You've used all of today's questions.",
   '謝謝您的評分！今天多了一次提問機會。': 'Thank you for scoring! You have one more question today.',
   '開一篇新講章': 'Start a new sermon',
-  '填好經文後，助手會先研究經文、原文和衛斯理／循道傳統（約 1 分鐘），之後您就可以一步一步問： 某個字的意思、寫引言、給一個例子、把某段改短……滿意的回答按「加入講稿」，最後按「組成完整講稿」。':
-    'Enter the passage and the assistant first researches the text, the original language and the Wesleyan / Methodist tradition (about a minute). Then you can work step by step: the meaning of a word, an introduction, an illustration, a shorter version of a paragraph… Add the replies you like to the draft board, then press “Assemble full sermon”.',
+  '填好經文後，助手會先研究經文、原文和您所選的教會傳統（約 1 分鐘），之後您就可以一步一步問： 某個字的意思、寫引言、給一個例子、把某段改短……滿意的回答按「加入講稿」，最後按「組成完整講稿」。':
+    'Enter the passage and the assistant first researches the text, the original language and the church traditions you choose (about a minute). Then you can work step by step: the meaning of a word, an introduction, an illustration, a shorter version of a paragraph… Add the replies you like to the draft board, then press “Assemble full sermon”.',
   '經文（必填）': 'Passage (required)', '主題（選填）': 'Theme (optional)', '對象（選填）': 'Audience (optional)', '長度（選填）': 'Length (optional)',
   '例如：路加福音 15:11-32': 'e.g. Luke 15:11-32', '例如：父親的愛': 'e.g. The father’s love', '例如：主日崇拜；青年團契': 'e.g. Sunday worship; youth fellowship',
   '例如：約 20 分鐘': 'e.g. about 20 minutes', '開始研究': 'Start research', '← 我的講章': '← My sermons',
@@ -3543,6 +3596,8 @@ const EN_PATTERNS = [
   [/^比平常慢，助手還在處理……已等 (\d+) 秒，請不要關閉頁面。$/, 'Slower than usual; the assistant is still working… $1 s so far. Please keep this page open.'],
   [/^助手正在查經文並撰寫回答……已等 (\d+) 秒（通常 20 秒到一分鐘），請不要關閉頁面。$/, 'The assistant is looking up scripture and writing… $1 s so far (usually 20 s to a minute). Please keep this page open.'],
   [/^正在研究經文、原文和衛斯理傳統……（已 (\d+) 秒，約需 1 分鐘）$/, 'Researching the passage, the original language and the Wesleyan tradition… ($1 s; about a minute)'],
+  [/^正在研究經文、原文和所選的教會傳統……（已 (\d+) 秒，約需 1 分鐘）$/, 'Researching the passage, the original language and the chosen traditions… ($1 s; about a minute)'],
+  [/^正在研究經文、原文和所選的教會傳統……/, 'Researching the passage, the original language and the chosen traditions…'],
   [/^正在研究經文、原文和衛斯理傳統……/, 'Researching the passage, the original language and the Wesleyan tradition…'],
   [/^(.+)（已 (\d+) 秒）$/, (m, a, b) => toEn(a) + ' (' + b + ' s)'],
   [/^(✓ 已評分|未評分)｜未能核實 (\d+)$/, (m, a, b) => toEn(a) + ' | ' + b + ' unverified'],
@@ -3569,6 +3624,10 @@ const EN_LABELS = {'查不到的經文：': 'Passages not found: ', '經文引�
 
 // German: the same words as EN above, for visitors whose browser is set to German.
 const DE = {
+  '我是牧者／神學生': 'Ich bin Pastor/in / Theologiestudent/in', '聖經譯本': 'Bibelübersetzungen', '教會傳統': 'Kirchliche Traditionen',
+  '聖經譯本（可多選；第一個勾的是主要經文，其他的由程式附在後面對照）': 'Bibelübersetzungen (eine oder mehrere; die erste ist der Haupttext, die anderen werden zum Vergleich angefügt)',
+  '教會傳統（可多選，最多 3 個；第一個勾的是您自己的傳統，其他的用來對照）': 'Kirchliche Traditionen (bis zu 3; die erste ist Ihre eigene, die anderen dienen dem Vergleich)',
+  '最多選 3 個傳統': 'Höchstens 3 Traditionen', '至少要選一個': 'Bitte mindestens eine auswählen',
   '評分指定題目': 'Antworten bewerten', '對話並評分': 'Fragen & bewerten', '講道預備': 'Predigtvorbereitung',
   '說明': 'Über', '過去的對話': 'Frühere Gespräche', '我的對話': 'Meine Gespräche', '我的講章': 'Meine Predigten',
   '＋ 新對話': '＋ Neues Gespräch', '＋ 新講章': '＋ Neue Predigt', '還沒有': 'Noch nichts', '還沒有對話': 'Noch keine Gespräche',
@@ -3593,8 +3652,8 @@ const DE = {
   '今天的提問次數已經用完。': 'Ihre Fragen für heute sind aufgebraucht.',
   '謝謝您的評分！今天多了一次提問機會。': 'Danke für Ihre Bewertung! Sie können heute eine Frage mehr stellen.',
   '開一篇新講章': 'Neue Predigt beginnen',
-  '填好經文後，助手會先研究經文、原文和衛斯理／循道傳統（約 1 分鐘），之後您就可以一步一步問： 某個字的意思、寫引言、給一個例子、把某段改短……滿意的回答按「加入講稿」，最後按「組成完整講稿」。':
-    'Geben Sie die Textstelle ein; der Assistent erforscht zuerst Text, Ursprache und die Wesley- bzw. methodistische Tradition (etwa 1 Minute). Dann arbeiten Sie Schritt für Schritt: Bedeutung eines Worts, eine Einleitung, ein Beispiel, eine kürzere Fassung eines Absatzes … Fügen Sie gelungene Antworten mit „In Entwurf übernehmen“ dem Brett hinzu, dann „Gesamtpredigt zusammenfügen“.',
+  '填好經文後，助手會先研究經文、原文和您所選的教會傳統（約 1 分鐘），之後您就可以一步一步問： 某個字的意思、寫引言、給一個例子、把某段改短……滿意的回答按「加入講稿」，最後按「組成完整講稿」。':
+    'Geben Sie die Textstelle ein; der Assistent erforscht zuerst Text, Ursprache und die von Ihnen gewählten kirchlichen Traditionen (etwa 1 Minute). Dann arbeiten Sie Schritt für Schritt: Bedeutung eines Worts, eine Einleitung, ein Beispiel, eine kürzere Fassung eines Absatzes … Fügen Sie gelungene Antworten mit „In Entwurf übernehmen“ dem Brett hinzu, dann „Gesamtpredigt zusammenfügen“.',
   '經文（必填）': 'Textstelle (Pflicht)', '主題（選填）': 'Thema (optional)', '對象（選填）': 'Hörer (optional)', '長度（選填）': 'Länge (optional)',
   '例如：路加福音 15:11-32': 'z. B. Lukas 15,11-32', '例如：父親的愛': 'z. B. Die Liebe des Vaters', '例如：主日崇拜；青年團契': 'z. B. Sonntagsgottesdienst; Jugendkreis',
   '例如：約 20 分鐘': 'z. B. etwa 20 Minuten', '開始研究': 'Recherche starten', '← 我的講章': '← Meine Predigten',
@@ -3747,6 +3806,8 @@ const DE_PATTERNS = [
   [/^比平常慢，助手還在處理……已等 (\d+) 秒，請不要關閉頁面。$/, 'Langsamer als sonst; der Assistent arbeitet noch … $1 s vergangen. Bitte Seite offen lassen.'],
   [/^助手正在查經文並撰寫回答……已等 (\d+) 秒（通常 20 秒到一分鐘），請不要關閉頁面。$/, 'Der Assistent schlägt Bibelstellen nach und schreibt … $1 s vergangen (meist 20 s bis 1 Minute). Bitte Seite offen lassen.'],
   [/^正在研究經文、原文和衛斯理傳統……（已 (\d+) 秒，約需 1 分鐘）$/, 'Text, Ursprache und Wesley-Tradition werden erforscht … ($1 s; etwa 1 Minute)'],
+  [/^正在研究經文、原文和所選的教會傳統……（已 (\d+) 秒，約需 1 分鐘）$/, 'Text, Ursprache und die gewählten Traditionen werden erforscht … ($1 s; etwa 1 Minute)'],
+  [/^正在研究經文、原文和所選的教會傳統……/, 'Text, Ursprache und die gewählten Traditionen werden erforscht …'],
   [/^正在研究經文、原文和衛斯理傳統……/, 'Text, Ursprache und Wesley-Tradition werden erforscht …'],
   [/^(.+)（已 (\d+) 秒）$/, (m, a, b) => toDe(a) + ' (' + b + ' s)'],
   [/^(✓ 已評分|未評分)｜未能核實 (\d+)$/, (m, a, b) => toDe(a) + ' | ' + b + ' unbestätigt'],
@@ -3895,6 +3956,8 @@ function paintBible() {
 
 // Church tradition the answers draw on: the server lists the ones it has sources for (Methodist
 // first, the default); the choice is kept with the nickname and sent with every question.
+const DENOM_KEYS = {'循道衛理 Methodist': 'methodist', '信義會 Lutheran': 'lutheran', '浸信會 Baptist': 'baptist',
+                    '聖公會 Anglican': 'anglican', '長老會／改革宗 Presbyterian / Reformed': 'reformed'};
 const DENOM_NAMES = {'默認 Default': ['默認', 'Default', 'Standard'],
                      '循道衛理 Methodist': ['循道衛理', 'Methodist', 'Methodistisch'],
                      '信義會 Lutheran': ['路德宗', 'Lutheran', 'Lutherisch'],

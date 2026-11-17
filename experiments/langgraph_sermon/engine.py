@@ -23,7 +23,7 @@ from pathlib import Path
 from theoclaw.agent import sermon as S
 from theoclaw.agent import workspace as W
 
-from .graph import MAX_RETRIES, build
+from .graph import MAX_RETRIES, build, traditions_of
 
 ENGINE = "langgraph"
 ROOT = Path(__file__).resolve().parents[2]
@@ -85,10 +85,13 @@ def _meta(out: dict) -> dict:
 def prepare(passage: str, *, theme: str = "", audience: str = "", length: str = "", notes: str = "",
             model: str = "deepseek-flash", kb: str | None = None, client=None, revise: bool = True,
             denomination: str | None = None, hitl: bool = False, max_retries: int = MAX_RETRIES,
-            thread_id: str | None = None, checkpoints=None) -> dict:
+            thread_id: str | None = None, checkpoints=None, traditions: list[str] | None = None,
+            bibles: list[str] | None = None, kbs: dict | None = None, lang: str = "zh") -> dict:
     t0 = time.perf_counter()
-    fields = {"passage": passage, "theme": theme, "audience": audience, "length": length, "notes": notes}
-    out = run({"mode": "full", "fields": fields, "denomination": denomination, "kb": kb, "hitl": hitl,
+    fields = {"passage": passage, "theme": theme, "audience": audience, "length": length, "notes": notes, "lang": lang}
+    trs = traditions_of({"traditions": traditions, "denomination": denomination})
+    out = run({"mode": "full", "fields": fields, "denomination": trs[0], "kb": (kbs or {}).get(trs[0], kb),
+               "traditions": trs, "kbs": kbs or {trs[0]: kb}, "bibles": bibles or [], "hitl": hitl,
                "max_retries": max_retries if revise else 0}, model=model, client=client, thread_id=thread_id,
               checkpoints=checkpoints)
     return record_full(out, time.perf_counter() - t0)
@@ -106,11 +109,13 @@ def record_full(out: dict, latency: float) -> dict:
     steps = [s for r in (rs, rt) for s in r.get("steps", [])]
     steps += [s for s in final.get("steps", []) if any(c["name"] == "fill_quote" for c in s["tool_calls"])]
     total = sum(e["cost_usd"] for e in out.get("trace") or [])
-    stages = {"research_scripture": rs, "research_tradition": rt, "outline": out.get("outline_run") or {}, "write": final}
+    stages = {"research_scripture": rs, **{f"research_{k}": v["run"] for k, v in (out.get("tradition_runs") or {}).items()},
+              "outline": out.get("outline_run") or {}, "write": final}
+    rt = {"steps": [s for v in (out.get("tradition_runs") or {}).values() for s in v["run"].get("steps", [])]}
     return {"kind": "sermon", "model": out["model"], "prompt": out["request"], "final_text": final.get("final_text"),
             "outcome": final.get("outcome", "completed"), "steps": steps, "script": final.get("script", "hant"),
             "briefs": out["briefs"], "word_study": out.get("word_study"), "outline": out.get("outline"),
-            "revised": out.get("retries", 0) > 0,
+            "revised": out.get("retries", 0) > 0, "traditions": out.get("traditions"), "bibles": out.get("bibles"),
             "check_summary": {"unsupported": len(check["model"]["unsupported"]), "partial": len(check["model"]["partial"]),
                               "claims": check["model"]["claims"],
                               "unknown_points": check["deterministic"]["unknown_points"],
@@ -123,18 +128,26 @@ def record_full(out: dict, latency: float) -> dict:
 
 def start(fields: dict, *, owner: str, model: str = "deepseek-flash", kb: str | None = None, client=None,
           denomination: str | None = None) -> dict:
+    """fields may carry "traditions" (keys, the first is the pastor's own), "bibles" (version keys)
+    and "kbs" (tradition key -> knowledge base on this server)."""
     pid = secrets.token_hex(6)
     lang = fields.get("lang") or "zh"
     f = {k: fields.get(k, "") for k in ("passage", "theme", "audience", "length", "notes")} | {"lang": lang}
-    out = run({"mode": "research", "fields": f, "denomination": denomination, "kb": kb}, model=model, client=client,
-              thread_id=f"start-{pid}")
-    rs, rt = out["research_scripture"], out["research_tradition"]
+    trs = traditions_of({"traditions": fields.get("traditions"), "denomination": denomination})
+    kbs = fields.get("kbs") or {trs[0]: kb}
+    kb = kbs.get(trs[0], kb)
+    bibles = list(fields.get("bibles") or [])
+    out = run({"mode": "research", "fields": f, "denomination": trs[0], "kb": kb, "traditions": trs, "kbs": kbs,
+               "bibles": bibles}, model=model, client=client, thread_id=f"start-{pid}")
+    rs = out["research_scripture"]
+    truns = [v["run"] for v in (out.get("tradition_runs") or {}).values()]
     return {"id": pid, "owner": owner, "created": time.strftime("%Y%m%d-%H%M%S"),
             **{k: fields.get(k, "") for k in ("passage", "theme", "audience", "length", "notes")},
             "request": out["request"], "briefs": out["briefs"], "word_study": out["word_study"],
-            "research_steps": [s for r in (rs, rt) for s in r.get("steps", [])],
-            "research_cost_usd": (rs.get("cost_usd") or 0.0) + (rt.get("cost_usd") or 0.0), "kb": kb, "lang": lang,
-            "denomination": denomination, "board": [], "turns": [], "engine": ENGINE, "thread_id": out["thread_id"]}
+            "research_steps": [s for r in (rs, *truns) for s in r.get("steps", [])],
+            "research_cost_usd": sum((r.get("cost_usd") or 0.0) for r in (rs, *truns)), "kb": kb, "lang": lang,
+            "denomination": trs[0], "traditions": trs, "bibles": bibles,
+            "board": [], "turns": [], "engine": ENGINE, "thread_id": out["thread_id"]}
 
 
 def turn(project: dict, message: str, *, model: str = "deepseek-flash", client=None) -> dict:

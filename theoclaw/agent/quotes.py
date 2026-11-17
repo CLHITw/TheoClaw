@@ -158,12 +158,26 @@ def input_language(text: str) -> str:
     return "en"
 
 
-def fill_placeholders(text: str, handlers: dict[str, Handler], bible: str | dict | None = None) -> tuple[str, list[Any]]:
+def comparison_versions(compare, lang: str, primary: str) -> list[str]:
+    """The pastor's other chosen versions to set after a filled verse: a Chinese answer may set
+    any language's versions beside the 和合本; an English or German answer only its own language's."""
+    out = []
+    for v in compare or []:
+        if v in VERSIONS and v != primary and v not in out and (lang == "zh" or VERSION_LANG[v] == lang):
+            out.append(v)
+    return out
+
+
+def fill_placeholders(text: str, handlers: dict[str, Handler], bible: str | dict | None = None,
+                      compare: list[str] | None = None) -> tuple[str, list[Any]]:
     """Replace every placeholder in ``text``; returns the new text and one ToolCall per
     placeholder (name fill_quote), so traces and graders see where the text came from.
     ``bible`` is the version the reader picked: a marker naming its language's default
     version (WEB, LUT), or naming none in an answer in that language, is filled from it instead,
-    so the whole answer quotes one version."""
+    so the whole answer quotes one version.
+    ``compare`` lists the versions the pastor chose (sermon workspace): after a marker that names
+    no version, the program also fills those versions (comparison_versions), unless the answer
+    already has a marker for that passage in that version."""
     from .loop import ToolCall  # loop imports this module
 
     calls: list[ToolCall] = []
@@ -174,18 +188,19 @@ def fill_placeholders(text: str, handlers: dict[str, Handler], bible: str | dict
     if isinstance(bible, dict):  # the reader's picks by answer language: {"en": "bsb", "de": "elb"}
         bible = bible.get(lang)
 
-    def replace(m: re.Match) -> str:
-        body = m.group(1)
-        v = _VERSION_RE.search(body)
-        version = _TAG_VERSION.get(v.group(1).lower(), default) if v else default
-        if lang != "zh" and VERSION_LANG[version] != lang:
-            # an English or German answer quotes only its own language's Bibles (〔經文：John 3:16，和合本〕
-            # or a Luther marker in an English answer takes that language's Bible); a Chinese answer may
-            # set other languages' versions beside the 和合本
-            version = default
-        if bible in VERSIONS and version == DEFAULT_VERSION.get(VERSION_LANG[bible]):
-            version = bible
-        reference = _VERSION_RE.sub("", body).strip()
+    def ref_key(reference: str):
+        try:
+            return parse_ref(reference)
+        except RefError:
+            return reference
+
+    explicit = set()  # passages the answer already sets in a named version: no comparison added for those
+    for m in PLACEHOLDER_RE.finditer(text):
+        v = _VERSION_RE.search(m.group(1))
+        if v:
+            explicit.add((ref_key(_VERSION_RE.sub("", m.group(1)).strip()), _TAG_VERSION.get(v.group(1).lower())))
+
+    def one(reference: str, version: str) -> str:
         inp = {"reference": reference, "version": version}
         start, output, is_error = time.perf_counter(), "", True
         handler = handlers.get("lookup_verse")
@@ -207,5 +222,23 @@ def fill_placeholders(text: str, handlers: dict[str, Handler], bible: str | dict
         except RefError:
             label = reference
         return _render(output, version, label)
+
+    def replace(m: re.Match) -> str:
+        body = m.group(1)
+        v = _VERSION_RE.search(body)
+        version = _TAG_VERSION.get(v.group(1).lower(), default) if v else default
+        if lang != "zh" and VERSION_LANG[version] != lang:
+            # an English or German answer quotes only its own language's Bibles (〔經文：John 3:16，和合本〕
+            # or a Luther marker in an English answer takes that language's Bible); a Chinese answer may
+            # set other languages' versions beside the 和合本
+            version = default
+        if bible in VERSIONS and version == DEFAULT_VERSION.get(VERSION_LANG[bible]):
+            version = bible
+        reference = _VERSION_RE.sub("", body).strip()
+        main = one(reference, version)
+        if v or main == LOOKUP_FAILED[lang].format(reference):
+            return main
+        extra = [one(reference, c) for c in comparison_versions(compare, lang, version) if (ref_key(reference), c) not in explicit]
+        return " ".join([main, *extra])
 
     return PLACEHOLDER_RE.sub(replace, text), calls

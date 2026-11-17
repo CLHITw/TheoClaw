@@ -18,3 +18,11 @@
     python -m pip install -r experiments/langgraph_sermon/requirements.txt
     python -m pytest tests/test_langgraph_sermon.py      # 假模型，不花錢
     python -m experiments.langgraph_sermon.compare --model deepseek-flash
+
+## 2026-11-17 增補：譯本與傳統可多選
+
+- 開講章表單可勾選聖經譯本（和合本、WEB、BSB、KJV、ASV、Luther 1912、Elberfelder 1905）與教會傳統（最多 3 個）；勾選順序有意義：第一個譯本是主要經文，第一個傳統是牧者自己的傳統。
+- 傳統研究改用 Send API：每個勾選的傳統一個 `tradition_research` 節點（各用自己的知識庫，要點編號 B、C、D），與經文研究並行，在大綱前匯合；多於一個傳統時，講章助手和組稿收到 `TRADITIONS_NOTE`，要分開陳述、標明是哪個傳統。
+- 其他譯本由程式在每處經文後附上（`theoclaw.agent.quotes.comparison_versions`）；語言規則不變：中文講章可附其他語言譯本，英文、德文只附同語言譯本。
+- 舊流程（沒設 THEOCLAW_SERMON_ENGINE）只用第一個傳統、預設譯本。
+- 首頁按鈕改為「我是牧者／神學生」：神學生走牧者入口，需要團契碼（可用 `add-fellowship` 另發一個）。

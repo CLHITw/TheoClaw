@@ -71,6 +71,7 @@ STORAGE = "files"   # serve --storage: "files" (the layout evals read) or "db" (
 SERMON_TIMEOUT = 600
 WS_TIMEOUT = {"sermon_start": 360, "sermon_turn": 300, "sermon_draft": 420}   # 講章工作區各步驟的等候上限（秒）
 WS_TURN_LIMIT = 20       # 每位牧者每天在講章工作區最多問幾次（開講章另計，每天 --sermon-daily-limit 篇）
+WS_MAX_TRADITIONS = 3    # 開講章時最多勾幾個傳統（每多一個，研究多一個代理）
 
 
 def sermon_engine():
@@ -1121,7 +1122,8 @@ class Store:
         done = self.done(r["name"])
         turns = sorted((i for i, it in self.items.items() if it.trace.get("project") == pid),
                        key=lambda i: self.items[i].trace.get("asked_at", ""))
-        return {k: p.get(k) for k in ("id", "passage", "theme", "audience", "length", "briefs", "word_study", "board", "lang")} | {
+        return {k: p.get(k) for k in ("id", "passage", "theme", "audience", "length", "briefs", "word_study", "board", "lang",
+                                      "traditions", "bibles")} | {
             "turns": [{"id": i, "kind": self.items[i].trace.get("kind"), "ask": self.items[i].trace.get("ask", ""),
                        "reply": self.items[i].trace.get("final_text") or "", "check": self.items[i].trace.get("check_summary"),
                        "rated": i in done, "lang": self.items[i].trace.get("lang")} for i in turns],
@@ -1141,6 +1143,7 @@ class Store:
             return {"error": "每一欄請在 300 字以內"}
         from theoclaw.agent.quotes import input_language  # the language the pastor wrote in, not the page's
         f["lang"] = input_language(" ".join(f[k] for k in ("passage", "theme", "audience", "length", "notes")))
+        f.update(self.sermon_choices(body))
         with self.lock:
             if self._spent() >= self.chat["budget_usd"]:
                 return {"error": "本次測試的額度已用完，謝謝您的參與"}
@@ -1150,10 +1153,12 @@ class Store:
 
         def work():
             try:
-                d = denoms.get(body.get("denomination"))
+                d = denoms.get(f["traditions"][0])
                 engine = sermon_engine()
                 p = (runner or engine.start)(f, owner=r["name"], model=self.chat["model"], kb=self.kb_for(d),
                                                 denomination=d.key)
+                if "traditions" not in p:  # the plain engine: the first tradition, the default versions
+                    p.update(traditions=[d.key], bibles=[])
                 with self.lock:
                     self._save_project(p)
                     self._log_cost(r["name"], "sermon_start", p.get("research_cost_usd") or 0.0, p["id"])
@@ -1167,6 +1172,24 @@ class Store:
 
         threading.Thread(target=work, daemon=True).start()
         return {"job": job}
+
+    def sermon_choices(self, body: dict) -> dict:
+        """The pastor's ticks on the new-sermon form: traditions (keys; the first is their own; only
+        those with sources on this server, at most WS_MAX_TRADITIONS; none ticked: the page's
+        tradition) and Bible versions (corpus keys, in the order ticked; none: each language's
+        default). The plain engine uses only the first tradition and the default versions."""
+        from theoclaw.common.corpus import VERSIONS
+        trs: list[str] = []
+        for t in body.get("traditions") or [body.get("denomination")]:
+            d = denoms.get(t)
+            if d.key not in trs and (d.wesley or self.kb_for(d)):
+                trs.append(d.key)
+        trs = trs[:WS_MAX_TRADITIONS] or [denoms.DEFAULT.key]
+        bibles: list[str] = []
+        for v in body.get("bibles") or []:
+            if v in VERSIONS and v not in bibles:
+                bibles.append(v)
+        return {"traditions": trs, "bibles": bibles, "kbs": {k: self.kb_for(k) for k in trs}}
 
     def _log_cost(self, name: str, kind: str, usd: float, pid: str) -> None:
         """Research has no trace of its own; its cost still counts against the budget and the daily limit."""
