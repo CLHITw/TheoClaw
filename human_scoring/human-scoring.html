@@ -789,6 +789,7 @@
           </div>
           <button id="acctLogin" class="acct-item hidden" type="button" role="menuitem" onclick="accountLogin()">用 Google 登入</button>
           <button id="acctLogout" class="acct-item hidden" type="button" role="menuitem" onclick="logout()">退出登錄</button>
+          <button id="acctLeave" class="acct-item hidden" type="button" role="menuitem" onclick="leaveEntrance()">離開，回到首頁</button>
           <div id="acctNote" class="acct-note hidden">只儲存帳號編號，不存電郵、姓名或頭像。</div>
           <div id="acctHint" class="acct-note hidden"></div>
         </div>
@@ -1670,6 +1671,7 @@ function renderAccount() {
     : (nick ? '匿名 · 記錄只在這一部裝置' : '進入後可登入 Google'));
   document.getElementById('acctLogin').classList.toggle('hidden', !(googleOn && code && nick && !signedIn));
   document.getElementById('acctLogout').classList.toggle('hidden', !signedIn);
+  document.getElementById('acctLeave').classList.toggle('hidden', !code);
   document.getElementById('acctNote').classList.toggle('hidden', signedIn || !googleOn);
   let hint = '';
   if (!signedIn) {
@@ -1700,6 +1702,15 @@ function accountLogin() {
   acctMenuOpen(false);
   if (!code || !nick) return;
   googleStart(nick);
+}
+
+// Leave this entrance (member or pastor) for the front page, to come in another way. The records on
+// this device stay (the name for this link is kept); only the home-screen app's "reopen the last
+// link" is forgotten, so the app opens on the front page too.
+function leaveEntrance() {
+  acctMenuOpen(false);
+  try { localStorage.removeItem('theoclaw_last_code'); } catch (e) {}
+  location.href = '/';
 }
 
 function logout() {
@@ -3467,7 +3478,7 @@ const EN = {
   '訪客': 'Guest',
   '進入後可登入 Google': 'Sign in with Google after entering',
   '用 Google 登入': 'Sign in with Google',
-  '退出登錄': 'Sign out',
+  '退出登錄': 'Sign out', '離開，回到首頁': 'Leave and go to the front page',
   '只儲存帳號編號，不存電郵、姓名或頭像。': 'Only your account number is stored — never your email, name or avatar.',
   '已登入 · 記錄會跨裝置同步': 'Signed in · records sync across devices',
   '匿名 · 記錄只在這一部裝置': 'Anonymous · records stay on this device',
@@ -3675,7 +3686,7 @@ const DE = {
   '訪客': 'Gast',
   '進入後可登入 Google': 'Nach dem Eintreten mit Google anmelden',
   '用 Google 登入': 'Mit Google anmelden',
-  '退出登錄': 'Abmelden',
+  '退出登錄': 'Abmelden', '離開，回到首頁': 'Verlassen, zur Startseite',
   '只儲存帳號編號，不存電郵、姓名或頭像。': 'Gespeichert wird nur Ihre Konto-ID — nicht E-Mail-Adresse, Name oder Bild.',
   '已登入 · 記錄會跨裝置同步': 'Angemeldet · Einträge werden geräteübergreifend abgeglichen',
   '匿名 · 記錄只在這一部裝置': 'Anonym · Einträge bleiben auf diesem Gerät',
