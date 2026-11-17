@@ -645,6 +645,40 @@ Pastor-only references, looked up by program and never shown on the lay link:
 - Both are git-ignored and packed only for the server. Build them with
   `scripts/build_original.py`, `scripts/build_original_en.py` and `scripts/build_reference.py`.
 
+### The same workspace on LangGraph (experiment, test server only)
+
+`experiments/langgraph_sermon/` re-orchestrates the same roles, prompts and tools as a
+[LangGraph](https://github.com/langchain-ai/langgraph) state graph. It sits outside the
+production package and is not packed for the server. The web server uses it only when
+`THEOCLAW_SERMON_ENGINE=langgraph` is set, which is set on the test server alone. The records
+it returns have the same shape, so the page is unchanged.
+
+- **Graph:** scripture research and one research node per chosen tradition run in parallel
+  (Send API), then join. After the join come the assistant's outline, an optional pause for
+  the pastor to edit the outline (`interrupt`, off on the web), composing and checking. While
+  the check finds problems (未能核實, misquoted or missing scripture, unknown points), the graph
+  goes back to research with those problems, at most twice.
+- **Checkpoints:** every step is saved to SQLite by thread_id, so a run resumes where it failed
+  or paused.
+- **Trace:** each node's cost, latency and retry are recorded on the record (`graph_trace`, `engine`).
+- **Chosen Bible versions and traditions (this engine only):** the new-sermon form lets a pastor
+  or theology student tick several Bible versions and up to three traditions.
+  - The first version ticked is the main text. The program fills the others after each verse,
+    keeping the language rule: a Chinese reply may add other languages' versions after the
+    和合本, an English or German reply only its own language's.
+  - Each tradition gets its own researcher and point letter (B, C, D). The assistant and the
+    composer present the traditions separately and label them.
+  - The plain engine uses the first tradition and the default versions.
+- **Compared with the plain engine** (5 sermons, deepseek-flash, deterministic graders only;
+  `experiments/langgraph_sermon/RESULTS.md`):
+  - Quality: equal on every metric.
+  - Cost and latency: about 14% more cost and 15% more time.
+  - Length: about a third longer, because of the outline step.
+  - Retries: none was triggered.
+- **Tests:** `tests/test_langgraph_sermon.py`, with a fake model, so no API calls. They are
+  skipped where langgraph is not installed. Install with
+  `python -m pip install -r experiments/langgraph_sermon/requirements.txt`.
+
 ## Design decisions
 
 - **Hand-written loop.** `messages.create(tools=...)`, run every `tool_use` block, return
