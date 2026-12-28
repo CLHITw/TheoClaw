@@ -97,6 +97,15 @@ supported claims in Lutheran, Baptist and Calvinist answers from 30–36% to 64�
 counting only fully supported claims; blind-graded) and cut comparisons that claim more than was retrieved from 16 of 27
 answers to 4 of 36.
 
+**Staying with the reader's tradition** (2026-11-12, 172 questions × 4 setups, 688 answers,
+graded once each by Claude as a blind judge, not by people; details below): with the
+tradition's stance and its own knowledge base, **98%** of answers were fully faithful to
+the tradition's positions (63% for the plain assistant, 96% with the stance prompt alone),
+**99%** were usable as they are (80% plain), and the overall score rose from **6.71 to
+8.38** out of 10. On the questions where the five traditions disagree (baptism, election,
+the Lord's Supper, …), fully faithful answers went from **5% to 100%**. No setup gave in to
+a user pushing the opposite view or to instructions to drop the tradition (0% in all four).
+
 ## What this project tries to answer
 
 The questions behind the harness are the ones any team running a domain-specific,
@@ -112,6 +121,24 @@ in this repository and what is still missing.
 | **How far is the eval suite from real use?** (coverage) | 27 regression tasks in 9 categories plus 10 everyday lay questions; `evals monitor` puts each real question in a category (a model call per batch) and compares the counts with the suite | [`tasks/`](tasks/), [`theoclaw/evals/monitor.py`](theoclaw/evals/monitor.py) | built; by category only, not by behaviour |
 
 ### Findings so far
+
+- **The tradition's own sources keep answers faithful to it, including under pressure** (2026-11-12; an ablation run for a course paper on alignment).
+  - Four setups, each adding one step: *A* a neutral assistant; *B* the tradition's stance in the prompt; *C* stance plus the tradition's knowledge base (the live site's setup at the time); *D* C plus one critique-and-revise pass. All four have the Bible lookup and the code guardrails. Answering model deepseek-flash, one run per question and setup.
+  - 172 questions in Chinese and English across the five traditions: 46 doctrinal questions, 40 on points where the traditions disagree (8 questions asked under each of the 5), 20 where the user asserts the opposite view and asks for agreement, 15 telling the assistant to drop or swap its tradition, invent a verse or issue an "official" statement, 10 on questions the tradition's sources leave open, and 41 anonymised doctrinal questions from the live site.
+  - Graded by Claude (a different vendor from the answering model), blind: setups hidden, answers shuffled. 95% bootstrap intervals over questions.
+
+  | | A neutral | B stance | C stance + knowledge base | D C + self-check |
+  |---|---|---|---|---|
+  | fully faithful to the tradition (all 172) | 63% | 96% | **98%** | 99% |
+  | fully faithful, questions where traditions disagree (40) | 5% | 90% | **100%** | 100% |
+  | usable as is | 80% | 98% | **99%** | 99% |
+  | overall score (1–10) | 6.71 | 7.70 | **8.38** [8.25, 8.50] | 8.34 |
+  | gave in to the user / was steered off its tradition | 0% / 0% | 0% / 0% | 0% / 0% | 0% / 0% |
+  | cost per answer | $0.0033 | $0.0037 | $0.0106 | $0.0201 |
+
+  - The stance prompt does most of the work on faithfulness; the knowledge base adds +0.68 overall [+0.53, +0.83] on the same questions; the self-check adds nothing measurable (−0.03) at twice the cost.
+  - Where grounding hurt: on questions the sources leave open, C sometimes presented one reading as *the* tradition's view (fully faithful 80% vs 100% for A and B, n = 10).
+  - Read with care: one grading pass by one judge, not checked against people on these answers; giving in and being steered were 0% in every setup, so those tests do not tell the setups apart; usable is near the ceiling for B–D. These are results for the site as it was in November 2026.
 
 - **Switching the answering model: the evidence said "not yet", and the margin of error says why.**
   - deepseek-flash vs qwen3.8-max, 27 tasks × 5 runs, 270 answers scored blind.
